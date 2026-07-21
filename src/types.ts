@@ -16,6 +16,12 @@ export type DocumentTemplate = {
   id: string;
   name: string;
   description: string;
+  format?: 'docx';
+  fileName?: string;
+  fileSize?: number;
+  fileDataBase64?: string;
+  bodyMarker?: '{{본문}}';
+  detectedTextLength?: number;
   content: string;
   sourceFormId?: string;
   sourceProfile?: Partial<SchoolProfile>;
