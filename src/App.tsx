@@ -19,6 +19,7 @@ import {
 } from "./lib/storage";
 import {
   analyzeSchoolTemplate,
+  buildSchoolTemplatePreview,
   download,
   downloadStoredTemplate,
   exportDocx,
@@ -525,13 +526,6 @@ function Shell({ ws }: { ws: Workspace }) {
             <I>⚙</I>데이터 백업·초기화
           </NavLink>
         </nav>
-        <div className="side-school">
-          <span>{ws.schoolProfile.schoolName.charAt(0) || "학"}</span>
-          <div>
-            <b>{ws.schoolProfile.schoolName}</b>
-            <small>{ws.schoolProfile.schoolYear} 돌봄업무</small>
-          </div>
-        </div>
       </aside>
       <div className="content">
         <header className="app-top">
@@ -817,12 +811,49 @@ function SchoolFormEditor({
   );
   const [selectedTemplate, setSelectedTemplate] = useState("");
   const [appliedTemplate, setAppliedTemplate] = useState("");
+  const [templatePreview, setTemplatePreview] = useState("");
+  const [templatePreviewError, setTemplatePreviewError] = useState("");
+  const [templatePreviewLoading, setTemplatePreviewLoading] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [tab, setTab] = useState<"edit" | "preview">("edit");
   const nav = useNavigate();
   useEffect(() => {
     if (!saved) setContent(generateDocument(form, ws.schoolProfile, values));
   }, [values, form.id]);
+  useEffect(() => {
+    if (!appliedTemplate) {
+      setTemplatePreview("");
+      setTemplatePreviewError("");
+      setTemplatePreviewLoading(false);
+      return;
+    }
+    const template = ws.documentTemplates[appliedTemplate];
+    if (!template) return;
+    let active = true;
+    setTemplatePreviewLoading(true);
+    setTemplatePreviewError("");
+    const timer = window.setTimeout(() => {
+      buildSchoolTemplatePreview(template, content)
+        .then((html) => {
+          if (active) setTemplatePreview(html);
+        })
+        .catch((error) => {
+          if (active)
+            setTemplatePreviewError(
+              error instanceof Error
+                ? error.message
+                : "학교 양식 미리보기를 만들 수 없습니다.",
+            );
+        })
+        .finally(() => {
+          if (active) setTemplatePreviewLoading(false);
+        });
+    }, 180);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [appliedTemplate, content, ws.documentTemplates]);
   const saveDraft = () =>
     onUpdate({
       ...ws,
@@ -1051,16 +1082,41 @@ function SchoolFormEditor({
               onChange={(event) => setContent(event.target.value)}
             />
           ) : (
-            <div className="paper-preview">
-              {content
-                .split("\n")
-                .map((line, index) =>
-                  index === 0 ? (
-                    <h2 key={index}>{line}</h2>
+            <div
+              className={`paper-preview ${appliedTemplate ? "school-template-preview" : ""}`}
+            >
+              {appliedTemplate ? (
+                <>
+                  <div className="preview-template-label">
+                    <span>적용된 학교 양식</span>
+                    <b>{ws.documentTemplates[appliedTemplate]?.name}</b>
+                  </div>
+                  {templatePreviewLoading ? (
+                    <div className="template-preview-status">
+                      학교 양식을 미리보기에 반영하고 있어요…
+                    </div>
+                  ) : templatePreviewError ? (
+                    <div className="template-preview-status error">
+                      {templatePreviewError}
+                    </div>
                   ) : (
-                    <p key={index}>{line || "\u00a0"}</p>
-                  ),
-                )}
+                    <div
+                      className="docx-preview-content"
+                      dangerouslySetInnerHTML={{ __html: templatePreview }}
+                    />
+                  )}
+                </>
+              ) : (
+                content
+                  .split("\n")
+                  .map((line, index) =>
+                    index === 0 ? (
+                      <h2 key={index}>{line}</h2>
+                    ) : (
+                      <p key={index}>{line || "\u00a0"}</p>
+                    ),
+                  )
+              )}
             </div>
           )}
           <div className="export-bar">

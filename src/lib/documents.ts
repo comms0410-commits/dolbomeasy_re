@@ -45,12 +45,7 @@ export function downloadStoredTemplate(template:DocumentTemplate){
   download(new Blob([base64Bytes(template.fileDataBase64)],{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}),template.fileName);
 }
 
-export async function exportWithSchoolTemplate(template:DocumentTemplate,content:string,title:string){
-  if(template.format!=='docx'||!template.fileDataBase64)throw new Error('적용 가능한 DOCX 템플릿이 아닙니다.');
-  const zip=await JSZip.loadAsync(base64Bytes(template.fileDataBase64));
-  const entry=zip.file('word/document.xml');
-  if(!entry)throw new Error('템플릿 본문을 찾을 수 없습니다.');
-  const xml=await entry.async('string');
+function mergeSchoolTemplateXml(xml:string,content:string){
   const paragraphPattern=/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
   const markerParagraph=[...xml.matchAll(paragraphPattern)].find(match=>paragraphText(match[0]).replace(/\s/g,'').includes(SCHOOL_TEMPLATE_MARKER))?.[0];
   if(!markerParagraph)throw new Error('{{본문}} 표시를 찾을 수 없습니다. 템플릿을 다시 등록해 주세요.');
@@ -58,9 +53,102 @@ export async function exportWithSchoolTemplate(template:DocumentTemplate,content
   const pPr=markerParagraph.match(/<w:pPr(?:\s[^>]*)?>[\s\S]*?<\/w:pPr>/)?.[0]??'';
   const rPr=markerParagraph.match(/<w:rPr(?:\s[^>]*)?>[\s\S]*?<\/w:rPr>/)?.[0]??'';
   const replacement=content.split('\n').map(line=>`${opening}${pPr}<w:r>${rPr}<w:t xml:space="preserve">${xmlEscape(line||' ')}</w:t></w:r></w:p>`).join('');
-  zip.file('word/document.xml',xml.replace(markerParagraph,replacement));
+  return xml.replace(markerParagraph,replacement);
+}
+
+export async function exportWithSchoolTemplate(template:DocumentTemplate,content:string,title:string){
+  if(template.format!=='docx'||!template.fileDataBase64)throw new Error('적용 가능한 DOCX 템플릿이 아닙니다.');
+  const zip=await JSZip.loadAsync(base64Bytes(template.fileDataBase64));
+  const entry=zip.file('word/document.xml');
+  if(!entry)throw new Error('템플릿 본문을 찾을 수 없습니다.');
+  const xml=await entry.async('string');
+  zip.file('word/document.xml',mergeSchoolTemplateXml(xml,content));
   const blob=await zip.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
   download(blob,`${safeFileName(title)}-${safeFileName(template.name)}.docx`);
+}
+
+const elements=(node:Node)=>Array.from(node.childNodes).filter(child=>child.nodeType===1) as Element[];
+const descendants=(node:Element,name:string)=>Array.from(node.getElementsByTagNameNS('*',name));
+const wordValue=(node:Element,name:string)=>descendants(node,name)[0]?.getAttribute('w:val')??descendants(node,name)[0]?.getAttribute('val')??'';
+
+async function previewImages(zip:JSZip,partPath:string){
+  const partName=partPath.split('/').pop()??'';
+  const rels=zip.file(`word/_rels/${partName}.rels`);
+  const images:Record<string,string>={};
+  if(!rels)return images;
+  const relDoc=new DOMParser().parseFromString(await rels.async('string'),'application/xml');
+  await Promise.all(Array.from(relDoc.getElementsByTagNameNS('*','Relationship')).map(async rel=>{
+    const id=rel.getAttribute('Id')??'';
+    const target=(rel.getAttribute('Target')??'').replace(/^\.\.\//,'');
+    if(!id||!target.includes('media/'))return;
+    const path=target.startsWith('word/')?target:`word/${target}`;
+    const image=zip.file(path);
+    if(!image)return;
+    const ext=path.split('.').pop()?.toLowerCase();
+    const mime=ext==='jpg'||ext==='jpeg'?'image/jpeg':ext==='gif'?'image/gif':ext==='svg'?'image/svg+xml':'image/png';
+    images[id]=`data:${mime};base64,${await image.async('base64')}`;
+  }));
+  return images;
+}
+
+function renderInline(node:Element,imageMap:Record<string,string>):string{
+  if(node.localName==='t')return xmlEscape(node.textContent??'');
+  if(node.localName==='br')return '<br>';
+  if(node.localName==='tab')return '<span class="docx-tab">&emsp;</span>';
+  if(node.localName==='drawing'||node.localName==='pict'){
+    const embed=descendants(node,'blip')[0]?.getAttribute('r:embed')??descendants(node,'blip')[0]?.getAttribute('embed')??'';
+    return imageMap[embed]?`<img class="docx-image" src="${imageMap[embed]}" alt="양식 이미지">`:'<span class="docx-image-placeholder">이미지</span>';
+  }
+  return elements(node).map(child=>renderInline(child,imageMap)).join('');
+}
+
+function renderRun(run:Element,imageMap:Record<string,string>){
+  let html=elements(run).filter(child=>child.localName!=='rPr').map(child=>renderInline(child,imageMap)).join('');
+  const properties=descendants(run,'rPr')[0];
+  if(properties){
+    if(descendants(properties,'b').length)html=`<strong>${html}</strong>`;
+    if(descendants(properties,'i').length)html=`<em>${html}</em>`;
+    if(descendants(properties,'u').length)html=`<u>${html}</u>`;
+    const size=Number(wordValue(properties,'sz'))/2;
+    if(size>0&&size<40)html=`<span style="font-size:${size}pt">${html}</span>`;
+  }
+  return html;
+}
+
+function renderParagraph(paragraph:Element,imageMap:Record<string,string>){
+  const body=elements(paragraph).filter(child=>child.localName!=='pPr').map(child=>{
+    if(child.localName==='r')return renderRun(child,imageMap);
+    return elements(child).filter(item=>item.localName==='r').map(run=>renderRun(run,imageMap)).join('');
+  }).join('');
+  const alignment=wordValue(paragraph,'jc');
+  const style=alignment==='center'?'text-align:center':alignment==='right'?'text-align:right':alignment==='both'?'text-align:justify':'';
+  return `<p${style?` style="${style}"`:''}>${body||'&nbsp;'}</p>`;
+}
+
+function renderTable(table:Element,imageMap:Record<string,string>):string{
+  const rows:string=elements(table).filter(child=>child.localName==='tr').map(row=>`<tr>${elements(row).filter(child=>child.localName==='tc').map(cell=>`<td>${elements(cell).filter(child=>child.localName==='p'||child.localName==='tbl').map(child=>child.localName==='tbl'?renderTable(child,imageMap):renderParagraph(child,imageMap)).join('')}</td>`).join('')}</tr>`).join('');
+  return `<table class="docx-table"><tbody>${rows}</tbody></table>`;
+}
+
+async function renderDocxPart(zip:JSZip,path:string,xml:string){
+  const doc=new DOMParser().parseFromString(xml,'application/xml');
+  const root=doc.documentElement.localName==='document'?descendants(doc.documentElement,'body')[0]:doc.documentElement;
+  const imageMap=await previewImages(zip,path);
+  return elements(root).filter(child=>child.localName==='p'||child.localName==='tbl').map(child=>child.localName==='tbl'?renderTable(child,imageMap):renderParagraph(child,imageMap)).join('');
+}
+
+export async function buildSchoolTemplatePreview(template:DocumentTemplate,content:string){
+  if(template.format!=='docx'||!template.fileDataBase64)throw new Error('미리볼 수 있는 DOCX 양식이 아닙니다.');
+  const zip=await JSZip.loadAsync(base64Bytes(template.fileDataBase64));
+  const documentEntry=zip.file('word/document.xml');
+  if(!documentEntry)throw new Error('템플릿 본문을 찾을 수 없습니다.');
+  const merged=mergeSchoolTemplateXml(await documentEntry.async('string'),content);
+  const headerPaths=Object.keys(zip.files).filter(path=>/^word\/header\d+\.xml$/i.test(path)).sort();
+  const footerPaths=Object.keys(zip.files).filter(path=>/^word\/footer\d+\.xml$/i.test(path)).sort();
+  const headers=(await Promise.all(headerPaths.map(async path=>renderDocxPart(zip,path,await zip.file(path)!.async('string'))))).join('');
+  const body=await renderDocxPart(zip,'word/document.xml',merged);
+  const footers=(await Promise.all(footerPaths.map(async path=>renderDocxPart(zip,path,await zip.file(path)!.async('string'))))).join('');
+  return `${headers?`<header class="docx-header">${headers}</header>`:''}<section class="docx-body">${body}</section>${footers?`<footer class="docx-footer">${footers}</footer>`:''}`;
 }
 
 export function generateDocument(form: FormTemplate, p: SchoolProfile, values: Record<string,string>){
