@@ -607,26 +607,6 @@ function Dashboard({ ws }: { ws: Workspace }) {
             </b>
           </div>
         </article>
-        <article>
-          <I>◒</I>
-          <div>
-            <small>참여 학생</small>
-            <b>
-              {ws.schoolProfile.studentCount}
-              <em>명</em>
-            </b>
-          </div>
-        </article>
-        <article>
-          <I>♡</I>
-          <div>
-            <small>운영 교실</small>
-            <b>
-              {ws.schoolProfile.classCount}
-              <em>개</em>
-            </b>
-          </div>
-        </article>
       </section>
       <section className="dash-grid">
         <div>
