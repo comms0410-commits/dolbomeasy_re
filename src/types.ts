@@ -7,9 +7,22 @@ export type SchoolProfile = {
 export type Workspace = {
   id: string; workspaceName: string; schoolProfile: SchoolProfile;
   createdAt: string; updatedAt: string; drafts: Record<string, Draft>;
+  documentTemplates: Record<string, DocumentTemplate>;
 };
 
 export type Draft = { formId: string; values: Record<string, string>; content: string; updatedAt: string };
+
+export type DocumentTemplate = {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  sourceFormId?: string;
+  sourceProfile?: Partial<SchoolProfile>;
+  sourceValues?: Record<string, string>;
+  createdAt: string;
+  updatedAt: string;
+};
 
 export type FormCategory = 'setup'|'plan'|'safety'|'evaluation'|'instructor'|'volunteer'|'snack'|'budget';
 export type FormTemplate = {
